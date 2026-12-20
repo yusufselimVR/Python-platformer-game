@@ -11,7 +11,7 @@ pygame.display.set_caption("platformer")
 
 WIDTH, HEIGHT = 1000, 680
 FPS = 60
-PLAYER_VEL = 6
+PLAYER_VEL = 8
 
 window = pygame.display.set_mode((WIDTH, HEIGHT))
 
@@ -53,7 +53,7 @@ def get_block(size):
 class Player(pygame.sprite.Sprite):
     GRAVITY = 7
     SPRITES = load_sprite_sheet("MainCharacters", "PinkMan", 32, 32, True)
-    ANIMATION_DELAY = 3
+    ANIMATION_DELAY = 2
 
     def __init__(self, x, y, width, height):
         super().__init__()
@@ -65,6 +65,8 @@ class Player(pygame.sprite.Sprite):
         self.animation_count = 0
         self.fall_count = 0
         self.jump_count = 0
+        self.hit = False
+        self.hit_count = 0
 
     def jump(self):
         self.y_vel = -self.GRAVITY * 2
@@ -76,6 +78,10 @@ class Player(pygame.sprite.Sprite):
     def move(self, dx, dy):
         self.rect.x += dx
         self.rect.y += dy
+
+    def make_hit(self):
+        self.hit = True
+        self.hit_count = 0
 
     def move_left(self, vel):
         self.x_vel = -vel
@@ -89,6 +95,19 @@ class Player(pygame.sprite.Sprite):
             self.direction = "right"
             self.animation_count = 0
 
+    def loop(self, fps):
+            self.y_vel += min(1, (self.fall_count / fps) * self.GRAVITY)
+            self.move(self.x_vel, self.y_vel)
+    
+            if self.hit:
+                self.hit_count += 1
+            if self.hit_count > fps * 2:
+                self.hit = False
+                self.hit_count = 0
+    
+            self.fall_count += 1
+            self.update_sprite()
+
     def landed(self):
         self.fall_count = 0
         self.y_vel = 0
@@ -98,15 +117,11 @@ class Player(pygame.sprite.Sprite):
         self.count = 0
         self.y_vel *= -1
 
-    def loop(self, fps):
-        self.y_vel += min(1, (self.fall_count / fps) * self.GRAVITY)
-        self.fall_count += 1
-        self.move(self.x_vel, self.y_vel)
-        self.update_sprite()
-
     def update_sprite(self):
         sprite_sheet = "idle"
-        if self.y_vel < 0:
+        if self.hit:
+            sprite_sheet = "hit"
+        elif self.y_vel < 0:
             if self.jump_count == 1:
                 sprite_sheet = "jump"
             elif self.jump_count == 2:
@@ -149,6 +164,35 @@ class Block(Object):
         self.image.blit(block, (0, 0))
         self.mask = pygame.mask.from_surface(self.image)
 
+class Fire(Object):
+    ANIMATION_DELAY = 3
+
+    def __init__(self, x, y, widht, height):
+        super().__init__(x, y, widht, height, "fire")
+        self.fire = load_sprite_sheet("Traps", "Fire", widht, height)
+        self.image = self.fire["off"][0]
+        self.mask = pygame.mask.from_surface(self.image)
+        self.animation_count = 0
+        self.animation_name = "off" 
+
+    def on(self):
+        self.animation_name = "on"
+
+    def off(self):
+        self.animation_name = "off" 
+
+    def loop(self):
+        sprites = self.fire[self.animation_name]
+        sprite_index = (self.animation_count // self.ANIMATION_DELAY) % len(sprites)
+        self.image = sprites[sprite_index]
+        self.animation_count += 1
+
+        self.rect = self.image.get_rect(topleft=(self.rect.x, self.rect.y))
+        self.mask = pygame.mask.from_surface(self.image)
+
+        if self.animation_count // self.ANIMATION_DELAY > len(sprites):
+            self.animation_count = 0
+
 def get_background(name):
     image = pygame.image.load(join("assets", "background", name))
     _, _, width, height = image.get_rect()
@@ -165,8 +209,8 @@ def draw(window, background, bg_image, player, objects, offset_x):
     for tile in background:
         window.blit(bg_image, tile)
 
-    for object in objects:
-        object.draw(window, offset_x)
+    for obj in objects:
+        obj.draw(window, offset_x)
 
     player.draw(window, offset_x)
 
@@ -174,34 +218,63 @@ def draw(window, background, bg_image, player, objects, offset_x):
 
 def handle_vertical_collision(player, objects, dy):
     collided_objects = []
-    for object in objects:
-        if pygame.sprite.collide_mask(player, object):
+    for obj in objects:
+        if pygame.sprite.collide_mask(player, obj):
             if dy > 0:
-                player.rect.bottom = object.rect.top
+                player.rect.bottom = obj.rect.top
                 player.landed()
             elif dy < 0:
-                player.rect.top = object.rect.bottom
+                player.rect.top = obj.rect.bottom
                 player.hit_head()
+
+            collided_objects.append(obj)
+
+    return collided_objects
+
+def collide(player, objects, dx):
+    player.move(dx, 0)
+    player.update()
+    collided_objects = None
+    for obj in objects:
+        if pygame.sprite.collide_mask(player, obj):
+            collided_objects = obj
+            break
+
+    player.move(-dx, 0)
+    player.update()
+
+    return collided_objects
 
 def handle_movement(player, objects):
     keys = pygame.key.get_pressed()
 
     player.x_vel = 0
-    if keys[pygame.K_d]:
+    collide_left = collide(player, objects, -PLAYER_VEL * 2)
+    collide_right = collide(player, objects, PLAYER_VEL * 2)
+
+    if keys[pygame.K_d] and not collide_right:
         player.move_right(PLAYER_VEL)
-    if keys[pygame.K_a]:
+    if keys[pygame.K_a] and not collide_left:
         player.move_left(PLAYER_VEL)
 
-    handle_vertical_collision(player, objects, player.y_vel)
+    vertical_collide = handle_vertical_collision(player, objects, player.y_vel)
+    to_check = [collide_left, collide_right, *vertical_collide]
+
+    for obj in to_check:
+        if obj and obj.name == "fire":
+            player.make_hit()
 
 def main(window):
     clock = pygame.time.Clock()
     background, bg_image = get_background("Blue.png")
 
-    player = Player(450, 300, 50, 50)
-    
     block_size = 96
+
+    player = Player(450, 300, 50, 50)
+    fire = Fire(100, HEIGHT - block_size - 64, 16, 32)
+    fire.on()
     floor = [Block(i * block_size, HEIGHT - block_size, block_size) for i in range(-WIDTH // block_size, (WIDTH * 2) // block_size)]
+    objects = [*floor, Block(0, HEIGHT - block_size * 2, block_size), Block(block_size * 3, HEIGHT - block_size * 4, block_size), fire]
 
     offset_x = 0
     scroll_area_width = 200
@@ -219,8 +292,9 @@ def main(window):
                     player.jump()
 
         player.loop(FPS)
-        handle_movement(player, floor)
-        draw(window, background, bg_image, player, floor, offset_x)
+        fire.loop()
+        handle_movement(player, objects)
+        draw(window, background, bg_image, player, objects, offset_x)
 
         if ((player.rect.right - offset_x >= WIDTH - scroll_area_width) and player.x_vel > 0) or (
                 (player.rect.left - offset_x <= scroll_area_width) and player.x_vel < 0):
